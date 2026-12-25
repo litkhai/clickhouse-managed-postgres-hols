@@ -194,6 +194,20 @@ the Postgres-side p50 is within about 1 ms of the ClickHouse-side p50 for both m
 So for a latency-sensitive path, send the id-only query through `clickhouse_query()` (as `ch_query_ids`
 does) and join the rest in Postgres. The foreign-table form keeps plain SQL and still uses the index.
 
+**Reported upstream:** [ClickHouse/pg_clickhouse#482](https://github.com/ClickHouse/pg_clickhouse/issues/482) (filed 2026-11-22, open on 2026-12-25). Selecting `id` alone
+does not help: the remote `SELECT` still carries `emb`, because the target list of a simple relation is built with
+`pull_var_clause` (`chfdw_build_tlist_to_deparse` in `src/deparse.c`, the same at main 0974495). Measured for the issue on
+2026-11-22, on a separate synthetic set of 250,000 rows × 384 dimensions with the same versions (PostgreSQL 18.7,
+pg_clickhouse 0.11.1, ClickHouse 26.9.7.9):
+
+| Query | Read | Time |
+|---|---:|---:|
+| foreign table, `SELECT id … ORDER BY emb <=> q LIMIT 10` | 80.32 MiB | 75 ms |
+| `clickhouse_query()`, `id` only | 1.55 MiB | 6 ms |
+| ClickHouse, with `cosineDistance(emb, q) AS d` in the select list | 1.92 MiB | 8 ms |
+
+In the last row the distance comes from the index (rescoring off) and is about 1e-4 off the exact value.
+
 At these settings the ClickHouse index (`bf16`, `ef_search` 256) reached 0.995–0.996, and pgvector
 reached 0.977 at its default `ef_search` 40 and 0.999 at 256. This compares one configuration of each
 on 254,158 vectors on one laptop. For a comparison at matched recall on a million vectors, see
@@ -408,6 +422,19 @@ ClickHouse 안에서 씁니다. 두 방법 모두 Postgres 쪽 p50이 ClickHouse
 
 그래서 지연 시간이 중요한 경로라면 `id`만 고르는 질의를 `clickhouse_query()`로 보내고(`ch_query_ids`처럼)
 나머지는 Postgres에서 조인하세요. 외부 테이블 형태는 평범한 SQL을 그대로 쓸 수 있고, 인덱스도 씁니다.
+
+**upstream에 보고함:** [ClickHouse/pg_clickhouse#482](https://github.com/ClickHouse/pg_clickhouse/issues/482) (2026-11-22 등록, 2026-12-25에 열려 있음). `id`만 골라도 원격
+`SELECT`에 `emb`가 들어갑니다. 단순 관계의 대상 목록을 `pull_var_clause`로 만들기 때문입니다(`src/deparse.c`의
+`chfdw_build_tlist_to_deparse`, main 0974495에서도 같음). 이슈용으로 2026-11-22에 따로 잰 값입니다. 합성 데이터 25만 행 ×
+384차원이고 버전은 같습니다(PostgreSQL 18.7, pg_clickhouse 0.11.1, ClickHouse 26.9.7.9).
+
+| 질의 | 읽은 양 | 시간 |
+|---|---:|---:|
+| 외부 테이블, `SELECT id … ORDER BY emb <=> q LIMIT 10` | 80.32 MiB | 75 ms |
+| `clickhouse_query()`, `id`만 | 1.55 MiB | 6 ms |
+| ClickHouse, SELECT 목록에 `cosineDistance(emb, q) AS d` | 1.92 MiB | 8 ms |
+
+마지막 행의 거리는 인덱스에서 바로 나온 값이라(rescoring 꺼짐) 정확한 값과 약 1e-4 차이가 납니다.
 
 이 설정에서 ClickHouse 인덱스(`bf16`, `ef_search` 256)는 0.995–0.996, pgvector는 기본 `ef_search` 40에서 0.977,
 256에서 0.999였습니다. 노트북 한 대에서 벡터 254,158개로 각각 한 가지 설정을 비교한 결과입니다. 백만 개
